@@ -20,6 +20,11 @@
                     <flux:navlist.item icon="cube" :href="route('resources.index')" :current="request()->routeIs('resources.*')" wire:navigate>Recursos</flux:navlist.item>
                     <flux:navlist.item icon="calendar-days" :href="route('reservations.index')" :current="request()->routeIs('reservations.*')" wire:navigate>Reservas</flux:navlist.item>
                     <flux:navlist.item icon="wrench-screwdriver" :href="route('incidents.index')" :current="request()->routeIs('incidents.*')" wire:navigate>Incidentes</flux:navlist.item>
+
+                    {{-- Solo aparece para quien puede administrar cuentas --}}
+                    @can('viewAny', App\Models\User::class)
+                        <flux:navlist.item icon="users" :href="route('users.index')" :current="request()->routeIs('users.*')" wire:navigate>Usuarios</flux:navlist.item>
+                    @endcan
                 </flux:navlist.group>
             </flux:navlist>
 

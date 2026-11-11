@@ -6,6 +6,7 @@ use App\Http\Controllers\ReservationController;
 use App\Http\Controllers\ResourceController;
 use App\Http\Controllers\SpaceController;
 use App\Http\Controllers\SpaceResourceController;
+use App\Http\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
 use Livewire\Volt\Volt;
 
@@ -59,6 +60,19 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('incidents.assign');
     Route::patch('incidents/{incident}/resolve', [IncidentController::class, 'resolve'])
         ->name('incidents.resolve');
+
+    /*
+    |----------------------------------------------------------------------
+    | Administracion de cuentas y roles
+    |----------------------------------------------------------------------
+    | Seccion reservada al administrador. El middleware de rol corta el
+    | acceso a todo el grupo; dentro, UserPolicy decide sobre cada cuenta.
+    */
+    Route::middleware('role:admin')->group(function () {
+        Route::resource('users', UserController::class)->except('show');
+        Route::patch('users/{user}/toggle', [UserController::class, 'toggle'])
+            ->name('users.toggle');
+    });
 });
 
 /*
