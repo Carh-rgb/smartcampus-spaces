@@ -2,15 +2,19 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\ManageIncidentRequest;
+use App\Http\Requests\StoreIncidentRequest;
+use App\Http\Requests\UpdateIncidentRequest;
 use App\Models\Incident;
 use App\Models\Reservation;
 use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 
 /**
  * Novedades reportadas sobre una reserva ya realizada. Ademas del CRUD
  * expone la asignacion y el cierre del incidente (verbo PATCH).
+ *
+ * Permisos en IncidentPolicy; validacion en los Form Requests.
  */
 class IncidentController extends Controller
 {
@@ -19,6 +23,8 @@ class IncidentController extends Controller
      */
     public function index(Request $request)
     {
+        $this->authorize('viewAny', Incident::class);
+
         $user = auth()->user();
 
         $incidents = Incident::query()
@@ -37,6 +43,8 @@ class IncidentController extends Controller
      */
     public function create(Request $request)
     {
+        $this->authorize('create', Incident::class);
+
         return view('incidents.create', [
             'incident' => new Incident,
             'reservations' => $this->reportableReservations(),
@@ -47,13 +55,9 @@ class IncidentController extends Controller
     /**
      * POST /incidents - Registra la novedad sobre la reserva elegida.
      */
-    public function store(Request $request)
+    public function store(StoreIncidentRequest $request)
     {
-        $validated = $request->validate($this->rules());
-
-        $this->authorizeReservation($validated['reservation_id']);
-
-        $incident = Incident::create($validated + [
+        $incident = Incident::create($request->validated() + [
             'user_id' => auth()->id(),
             'status' => 'open',
             'reported_at' => now(),
@@ -69,13 +73,13 @@ class IncidentController extends Controller
      */
     public function show(Incident $incident)
     {
-        $this->authorizeOwnerOrAdmin($incident);
+        $this->authorize('view', $incident);
 
         $incident->load(['reservation.space', 'user', 'assignee']);
 
         return view('incidents.show', [
             'incident' => $incident,
-            'admins' => User::where('role', 'admin')->orderBy('name')->get(),
+            'admins' => User::where('role', 'admin')->where('is_active', true)->orderBy('name')->get(),
         ]);
     }
 
@@ -84,7 +88,7 @@ class IncidentController extends Controller
      */
     public function edit(Incident $incident)
     {
-        $this->authorizeOwnerOrAdmin($incident);
+        $this->authorize('update', $incident);
 
         return view('incidents.edit', [
             'incident' => $incident,
@@ -95,15 +99,9 @@ class IncidentController extends Controller
     /**
      * PUT/PATCH /incidents/{incident} - Actualiza el reporte.
      */
-    public function update(Request $request, Incident $incident)
+    public function update(UpdateIncidentRequest $request, Incident $incident)
     {
-        $this->authorizeOwnerOrAdmin($incident);
-
-        $validated = $request->validate($this->rules());
-
-        $this->authorizeReservation($validated['reservation_id']);
-
-        $incident->update($validated);
+        $incident->update($request->validated());
 
         return redirect()
             ->route('incidents.show', $incident)
@@ -115,7 +113,7 @@ class IncidentController extends Controller
      */
     public function destroy(Incident $incident)
     {
-        $this->authorizeOwnerOrAdmin($incident);
+        $this->authorize('delete', $incident);
 
         $incident->delete();
 
@@ -125,18 +123,12 @@ class IncidentController extends Controller
     }
 
     /**
-     * PATCH /incidents/{incident}/assign - El administrador toma el caso.
+     * PATCH /incidents/{incident}/assign - El administrador asigna el caso.
      */
-    public function assign(Request $request, Incident $incident)
+    public function assign(ManageIncidentRequest $request, Incident $incident)
     {
-        $this->authorizeAdmin();
-
-        $validated = $request->validate([
-            'assigned_to' => ['required', 'exists:users,id'],
-        ]);
-
         $incident->update([
-            'assigned_to' => $validated['assigned_to'],
+            'assigned_to' => $request->validated('assigned_to'),
             'status' => 'in_progress',
         ]);
 
@@ -146,32 +138,16 @@ class IncidentController extends Controller
     /**
      * PATCH /incidents/{incident}/resolve - Cierre con la solucion aplicada.
      */
-    public function resolve(Request $request, Incident $incident)
+    public function resolve(ManageIncidentRequest $request, Incident $incident)
     {
-        $this->authorizeAdmin();
-
-        $validated = $request->validate([
-            'solution' => ['required', 'string', 'max:500'],
-        ]);
-
         $incident->update([
-            'solution' => $validated['solution'],
+            'solution' => $request->validated('solution'),
             'status' => 'resolved',
             'resolved_at' => now(),
             'assigned_to' => $incident->assigned_to ?? auth()->id(),
         ]);
 
-        return back()->with('success', 'Incidente resuelto.');
-    }
-
-    private function rules(): array
-    {
-        return [
-            'reservation_id' => ['required', 'exists:reservations,id'],
-            'title' => ['required', 'string', 'max:120'],
-            'description' => ['required', 'string', 'max:1000'],
-            'priority' => ['required', Rule::in(['low', 'medium', 'high'])],
-        ];
+        return back()->with('success', 'Incidente resuelto y cerrado.');
     }
 
     /**
@@ -187,35 +163,5 @@ class IncidentController extends Controller
             ->whereIn('status', ['approved', 'cancelled'])
             ->orderByDesc('date')
             ->get();
-    }
-
-    /**
-     * Nadie puede reportar sobre una reserva ajena, salvo el administrador.
-     */
-    private function authorizeReservation(int $reservationId): void
-    {
-        $user = auth()->user();
-
-        if ($user->isAdmin()) {
-            return;
-        }
-
-        $propia = Reservation::where('id', $reservationId)
-            ->where('user_id', $user->id)
-            ->exists();
-
-        abort_unless($propia, 403, 'Solo se puede reportar sobre una reserva propia.');
-    }
-
-    private function authorizeOwnerOrAdmin(Incident $incident): void
-    {
-        $user = auth()->user();
-
-        abort_unless($user->isAdmin() || $incident->user_id === $user->id, 403);
-    }
-
-    private function authorizeAdmin(): void
-    {
-        abort_unless(auth()->user()->isAdmin(), 403, 'Solo el administrador gestiona la solucion de los incidentes.');
     }
 }

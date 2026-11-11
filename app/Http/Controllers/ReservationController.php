@@ -2,15 +2,21 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\ReviewReservationRequest;
+use App\Http\Requests\StoreReservationRequest;
+use App\Http\Requests\UpdateReservationRequest;
 use App\Models\Reservation;
 use App\Models\Space;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 
 /**
  * Solicitudes de uso de un espacio. Ademas de las siete rutas de
  * Route::resource, expone acciones de estado (aprobar, rechazar,
  * cancelar) mapeadas al verbo PATCH.
+ *
+ * Quien puede hacer que lo decide ReservationPolicy; el cruce de
+ * horarios lo valida la regla NoOverlappingReservation desde los
+ * Form Requests.
  */
 class ReservationController extends Controller
 {
@@ -19,6 +25,8 @@ class ReservationController extends Controller
      */
     public function index(Request $request)
     {
+        $this->authorize('viewAny', Reservation::class);
+
         $user = auth()->user();
 
         $reservations = Reservation::query()
@@ -37,6 +45,8 @@ class ReservationController extends Controller
      */
     public function create()
     {
+        $this->authorize('create', Reservation::class);
+
         return view('reservations.create', [
             'reservation' => new Reservation,
             'spaces' => $this->availableSpaces(),
@@ -46,13 +56,9 @@ class ReservationController extends Controller
     /**
      * POST /reservations - Registra la solicitud en estado pendiente.
      */
-    public function store(Request $request)
+    public function store(StoreReservationRequest $request)
     {
-        $validated = $request->validate($this->rules());
-
-        $this->ensureNoOverlap($validated);
-
-        $reservation = Reservation::create($validated + [
+        $reservation = Reservation::create($request->validated() + [
             'user_id' => auth()->id(),
             'status' => 'pending',
         ]);
@@ -67,7 +73,7 @@ class ReservationController extends Controller
      */
     public function show(Reservation $reservation)
     {
-        $this->authorizeOwnerOrAdmin($reservation);
+        $this->authorize('view', $reservation);
 
         $reservation->load(['user', 'space', 'approver', 'incidents.user']);
 
@@ -79,9 +85,7 @@ class ReservationController extends Controller
      */
     public function edit(Reservation $reservation)
     {
-        $this->authorizeOwnerOrAdmin($reservation);
-
-        abort_unless($reservation->status === 'pending', 403, 'Solo se puede editar una solicitud pendiente.');
+        $this->authorize('update', $reservation);
 
         return view('reservations.edit', [
             'reservation' => $reservation,
@@ -92,15 +96,9 @@ class ReservationController extends Controller
     /**
      * PUT/PATCH /reservations/{reservation} - Actualiza la solicitud.
      */
-    public function update(Request $request, Reservation $reservation)
+    public function update(UpdateReservationRequest $request, Reservation $reservation)
     {
-        $this->authorizeOwnerOrAdmin($reservation);
-
-        $validated = $request->validate($this->rules());
-
-        $this->ensureNoOverlap($validated, $reservation);
-
-        $reservation->update($validated);
+        $reservation->update($request->validated());
 
         return redirect()
             ->route('reservations.show', $reservation)
@@ -112,7 +110,7 @@ class ReservationController extends Controller
      */
     public function destroy(Reservation $reservation)
     {
-        $this->authorizeOwnerOrAdmin($reservation);
+        $this->authorize('delete', $reservation);
 
         $reservation->delete();
 
@@ -124,39 +122,35 @@ class ReservationController extends Controller
     /**
      * PATCH /reservations/{reservation}/approve - Decision del administrador.
      */
-    public function approve(Request $request, Reservation $reservation)
+    public function approve(ReviewReservationRequest $request, Reservation $reservation)
     {
-        $this->authorizeAdmin();
-
         $reservation->update([
             'status' => 'approved',
             'approved_by' => auth()->id(),
             'reviewed_at' => now(),
-            'review_notes' => $request->input('review_notes'),
+            'review_notes' => $request->validated('review_notes'),
         ]);
 
-        return back()->with('success', 'Reserva aprobada.');
+        return redirect()
+            ->route('reservations.show', $reservation)
+            ->with('success', 'Reserva aprobada. El espacio queda asignado.');
     }
 
     /**
      * PATCH /reservations/{reservation}/reject - Decision del administrador.
      */
-    public function reject(Request $request, Reservation $reservation)
+    public function reject(ReviewReservationRequest $request, Reservation $reservation)
     {
-        $this->authorizeAdmin();
-
-        $validated = $request->validate([
-            'review_notes' => ['required', 'string', 'max:500'],
-        ]);
-
         $reservation->update([
             'status' => 'rejected',
             'approved_by' => auth()->id(),
             'reviewed_at' => now(),
-            'review_notes' => $validated['review_notes'],
+            'review_notes' => $request->validated('review_notes'),
         ]);
 
-        return back()->with('success', 'Reserva rechazada.');
+        return redirect()
+            ->route('reservations.show', $reservation)
+            ->with('success', 'Reserva rechazada. Se notifico el motivo al solicitante.');
     }
 
     /**
@@ -164,50 +158,11 @@ class ReservationController extends Controller
      */
     public function cancel(Reservation $reservation)
     {
-        $this->authorizeOwnerOrAdmin($reservation);
-
-        abort_if($reservation->status === 'rejected', 403, 'Una reserva rechazada no se puede cancelar.');
+        $this->authorize('cancel', $reservation);
 
         $reservation->update(['status' => 'cancelled']);
 
         return back()->with('success', 'Reserva cancelada. El espacio queda libre.');
-    }
-
-    /**
-     * Reglas de validacion de la solicitud.
-     */
-    private function rules(): array
-    {
-        return [
-            'space_id' => ['required', 'exists:spaces,id'],
-            'date' => ['required', 'date', 'after_or_equal:today'],
-            'start_time' => ['required', 'date_format:H:i'],
-            'end_time' => ['required', 'date_format:H:i', 'after:start_time'],
-            'purpose' => ['required', 'string', 'max:255'],
-        ];
-    }
-
-    /**
-     * Valida el cruce de horarios: la base de datos tiene el indice
-     * (space_id, date, start_time), pero la regla de negocio vive aqui
-     * porque debe ignorar las reservas rechazadas y canceladas.
-     */
-    private function ensureNoOverlap(array $data, ?Reservation $ignore = null): void
-    {
-        $existe = Reservation::query()
-            ->where('space_id', $data['space_id'])
-            ->whereDate('date', $data['date'])
-            ->whereIn('status', ['pending', 'approved'])
-            ->when($ignore, fn ($query) => $query->whereKeyNot($ignore->getKey()))
-            ->where('start_time', '<', $data['end_time'])
-            ->where('end_time', '>', $data['start_time'])
-            ->exists();
-
-        if ($existe) {
-            throw ValidationException::withMessages([
-                'start_time' => 'El espacio ya tiene una reserva activa que se cruza con ese horario.',
-            ]);
-        }
     }
 
     /**
@@ -220,17 +175,5 @@ class ReservationController extends Controller
             ->orderBy('building')
             ->orderBy('name')
             ->get();
-    }
-
-    private function authorizeOwnerOrAdmin(Reservation $reservation): void
-    {
-        $user = auth()->user();
-
-        abort_unless($user->isAdmin() || $reservation->user_id === $user->id, 403);
-    }
-
-    private function authorizeAdmin(): void
-    {
-        abort_unless(auth()->user()->isAdmin(), 403, 'Solo el administrador aprueba o rechaza reservas.');
     }
 }

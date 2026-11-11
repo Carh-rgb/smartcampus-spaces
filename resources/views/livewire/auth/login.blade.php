@@ -36,6 +36,16 @@ new #[Layout('components.layouts.auth')] class extends Component {
             ]);
         }
 
+        // Una cuenta desactivada por el administrador conserva su historial,
+        // pero no puede entrar al sistema: se cierra la sesion recien abierta.
+        if (! Auth::user()->isActive()) {
+            Auth::logout();
+
+            throw ValidationException::withMessages([
+                'email' => 'Tu cuenta esta desactivada. Comunicate con el administrador.',
+            ]);
+        }
+
         RateLimiter::clear($this->throttleKey());
         Session::regenerate();
 

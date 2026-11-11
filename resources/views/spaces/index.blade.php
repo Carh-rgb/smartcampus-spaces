@@ -1,11 +1,11 @@
 @use(App\Support\Catalog)
 
 <x-page title="Espacios" subtitle="Salas, laboratorios, auditorios y demas espacios disponibles para reserva.">
-    @if (auth()->user()->isAdmin())
+    @can('create', App\Models\Space::class)
         <x-slot:actions>
             <x-btn :href="route('spaces.create')">Nuevo espacio</x-btn>
         </x-slot:actions>
-    @endif
+    @endcan
 
     {{-- Filtros: se envian por GET para que la URL sea compartible --}}
     <form method="GET" action="{{ route('spaces.index') }}" class="flex flex-wrap items-end gap-3">
@@ -52,15 +52,19 @@
                         <td class="px-4 py-3">
                             <div class="flex justify-end gap-2">
                                 <x-btn variant="secondary" :href="route('spaces.show', $space)">Ver</x-btn>
-                                @if (auth()->user()->isAdmin())
+                                @can('update', $space)
                                     <x-btn variant="secondary" :href="route('spaces.edit', $space)">Editar</x-btn>
+                                @endcan
+
+                                {{-- La Policy oculta el boton si el espacio tiene reservas activas --}}
+                                @can('delete', $space)
                                     <form method="POST" action="{{ route('spaces.destroy', $space) }}"
                                         onsubmit="return confirm('¿Eliminar el espacio {{ $space->name }}?')">
                                         @csrf
                                         @method('DELETE')
                                         <x-btn variant="danger" type="submit">Eliminar</x-btn>
                                     </form>
-                                @endif
+                                @endcan
                             </div>
                         </td>
                     </tr>
